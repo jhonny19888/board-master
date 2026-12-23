@@ -549,4 +549,1567 @@ export default function App() {
   const applyImportedData = (rawString) => {
     const trimmed = (rawString || '').trim();
     if (!trimmed) {
-      alert('请先选择备份文件或粘贴备份 JSON
+      alert('请先选择备份文件或粘贴备份 JSON 内容');
+      return;
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      alert('JSON 格式无效，请确认粘贴或选择的备份内容完整无缺');
+      return;
+    }
+
+    let incomingRecords = [];
+    let incomingCapital = null;
+
+    if (Array.isArray(parsed)) {
+      incomingRecords = parsed;
+    } else if (parsed && Array.isArray(parsed.records)) {
+      incomingRecords = parsed.records;
+      if (typeof parsed.totalCapital === 'number' && parsed.totalCapital > 0) {
+        incomingCapital = parsed.totalCapital;
+      }
+    } else {
+      alert('未识别到有效的复盘记录数组，现有记录未受任何影响');
+      return;
+    }
+
+    const cleanedRecords = incomingRecords
+      .filter((item) => item && typeof item === 'object' && item.name)
+      .map((item, idx) => ({
+        id: item.id || `imported-${Date.now()}-${idx}`,
+        date: item.date || new Date().toISOString().slice(0, 10),
+        code: String(item.code || '').trim(),
+        name: String(item.name || '').trim(),
+        sector: String(item.sector || '未分类').trim() || '未分类',
+        category: inferCategoryFromRecord(item),
+        mode: item.mode || '排板（确定性封单）',
+        boardHeight: normalizeBoardHeight(item.boardHeight),
+        emotionPhase: item.emotionPhase || '启动试盘',
+        discipline: item.discipline || '严守纪律',
+        exitResult: item.exitResult || '次日冲高止盈',
+        nextDayPremium: Number(item.nextDayPremium) || 0,
+        sealStatus:
+          item.sealStatus === 'success' ||
+          item.sealStatus === 'broken' ||
+          item.sealStatus === 'unsealed'
+            ? item.sealStatus
+            : '',
+        notes: String(item.notes || ''),
+        screenshot: typeof item.screenshot === 'string' ? item.screenshot : '',
+      }));
+
+    if (cleanedRecords.length === 0) {
+      alert('备份中没有找到可导入的有效记录，现有记录已保留');
+      return;
+    }
+
+    if (importMode === 'replace') {
+      const confirmed = window.confirm(
+        `“覆盖当前”会用导入的 ${cleanedRecords.length} 条记录替换当前现有的 ${records.length} 条记录，确定继续吗？`
+      );
+      if (!confirmed) return;
+      setRecords(cleanedRecords);
+    } else {
+      setRecords((prev) => {
+        const existingIds = new Set(prev.map((r) => r.id));
+        const existingSignatures = new Set(
+          prev.map(
+            (r) =>
+              `${r.date}|${r.code}|${r.name}|${r.category}|${r.mode}|${r.nextDayPremium}`
+          )
+        );
+        const toAdd = cleanedRecords.filter((item) => {
+          const sig = `${item.date}|${item.code}|${item.name}|${item.category}|${item.mode}|${item.nextDayPremium}`;
+          if (existingIds.has(item.id) || existingSignatures.has(sig)) {
+            return false;
+          }
+          existingIds.add(item.id);
+          existingSignatures.add(sig);
+          return true;
+        });
+        return [...toAdd, ...prev];
+      });
+    }
+
+    if (incomingCapital !== null) {
+      setTotalCapital(incomingCapital);
+      setCapitalInput(String(incomingCapital));
+    }
+
+    setImportText('');
+    setIsBackupModalOpen(false);
+    alert(
+      `导入完成！本次读取到 ${cleanedRecords.length} 条记录（模式：${
+        importMode === 'replace' ? '覆盖当前' : '合并去重（保留原有记录）'
+      }）`
+    );
+  };
+
+  const handleImportFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const content = String(event.target?.result || '');
+      setImportText(content);
+      applyImportedData(content);
+    };
+    reader.onerror = () => {
+      alert('读取备份文件失败，现有记录未受影响');
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleUpdateCapital = () => {
+    const val = parseFloat(capitalInput);
+    if (!isNaN(val) && val > 0) {
+      setTotalCapital(val);
+      alert('总资金已更新，现有复盘记录完整保留');
+    } else {
+      alert('请输入大于 0 的总资金数字');
+    }
+  };
+
+  const toggleSealStatus = (statusValue) => {
+    setForm((prev) => ({
+      ...prev,
+      sealStatus: prev.sealStatus === statusValue ? '' : statusValue,
+    }));
+  };
+
+  const handleImageUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressedDataUrl = await compressImageFile(file);
+      setForm((prev) => ({ ...prev, screenshot: compressedDataUrl }));
+    } catch {
+      alert('图片处理失败，请重试或换一张截图');
+    }
+  };
+
+  const openCreateModal = () => {
+    setEditingId(null);
+    setForm(emptyForm);
+    setIsModalOpen(true);
+  };
+
+  const openEditModal = (record) => {
+    setEditingId(record.id);
+    const cat = inferCategoryFromRecord(record);
+    setForm({
+      ...record,
+      category: cat,
+      boardHeight: normalizeBoardHeight(record.boardHeight),
+      exitResult: record.exitResult || '次日冲高止盈',
+      nextDayPremium: String(record.nextDayPremium ?? ''),
+      sealStatus: record.sealStatus ?? '',
+    });
+    setIsModalOpen(true);
+  };
+
+  const handleSaveRecord = (e) => {
+    e.preventDefault();
+    if (!form.name.trim()) {
+      alert('请填写股票名称');
+      return;
+    }
+
+    const payload = {
+      id: editingId || `rec-${Date.now()}`,
+      date: form.date,
+      code: form.code.trim(),
+      name: form.name.trim(),
+      sector: form.sector.trim() || '未分类',
+      category: form.category,
+      mode: form.mode,
+      boardHeight: form.boardHeight,
+      emotionPhase: form.emotionPhase,
+      discipline: form.discipline,
+      exitResult: form.exitResult,
+      nextDayPremium: parseFloat(form.nextDayPremium) || 0,
+      sealStatus: form.sealStatus,
+      notes: form.notes.trim(),
+      screenshot: form.screenshot,
+    };
+
+    if (editingId) {
+      setRecords((prev) =>
+        prev.map((item) => (item.id === editingId ? payload : item))
+      );
+    } else {
+      setRecords((prev) => [payload, ...prev]);
+    }
+    setIsModalOpen(false);
+  };
+
+  const handleRequestDeleteRecord = (record) => {
+    setPendingDeleteRecord(record);
+  };
+
+  const handleConfirmDeleteRecord = () => {
+    if (!pendingDeleteRecord) return;
+    const targetId = pendingDeleteRecord.id;
+    setRecords((prev) => prev.filter((item) => item.id !== targetId));
+    setPendingDeleteRecord(null);
+  };
+
+  const handleCancelDeleteRecord = () => {
+    setPendingDeleteRecord(null);
+  };
+
+  const availableDates = useMemo(() => {
+    const set = new Set();
+    records.forEach((r) => {
+      if (r.date) set.add(String(r.date).slice(0, 10));
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [records]);
+
+  const statsRecords = useMemo(() => {
+    if (statsDateMode === 'single') {
+      if (!selectedSingleDate) return records;
+      return records.filter(
+        (r) => String(r.date || '').slice(0, 10) === selectedSingleDate
+      );
+    }
+    if (statsDateMode === 'range') {
+      return records.filter((r) => {
+        const d = String(r.date || '').slice(0, 10);
+        if (!d) return false;
+        if (rangeStartDate && d < rangeStartDate) return false;
+        if (rangeEndDate && d > rangeEndDate) return false;
+        return true;
+      });
+    }
+    return records;
+  }, [records, statsDateMode, selectedSingleDate, rangeStartDate, rangeEndDate]);
+
+  // 多选过滤：同一维度内取“或”，不同维度之间取“且”
+  const filteredRecords = useMemo(() => {
+    if (selectedFilters.length === 0) return records;
+
+    const categoryValues = TRADE_CATEGORIES.map((c) => c.value);
+    const chosenCategories = selectedFilters.filter((f) =>
+      categoryValues.includes(f)
+    );
+    const chosenModes = selectedFilters.filter(
+      (f) => f === '半路' || f === '排板'
+    );
+    const chosenHeights = selectedFilters.filter((f) =>
+      LADDER_ONLY_LEVELS.includes(f)
+    );
+
+    return records.filter((r) => {
+      if (
+        chosenCategories.length > 0 &&
+        !chosenCategories.includes(inferCategoryFromRecord(r))
+      ) {
+        return false;
+      }
+      if (
+        chosenModes.length > 0 &&
+        !chosenModes.some((m) => String(r.mode || '').includes(m))
+      ) {
+        return false;
+      }
+      if (
+        chosenHeights.length > 0 &&
+        !chosenHeights.includes(normalizeBoardHeight(r.boardHeight))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [records, selectedFilters]);
+
+  const stats = useMemo(() => {
+    const calcGroupMetrics = (list) => {
+      const count = list.length;
+      const winItems = list.filter((r) => (Number(r.nextDayPremium) || 0) > 0);
+      const lossItems = list.filter((r) => (Number(r.nextDayPremium) || 0) < 0);
+
+      const winRate =
+        count > 0 ? ((winItems.length / count) * 100).toFixed(1) : '0.0';
+
+      const sealAttempts = list.filter((r) => Boolean(r.sealStatus));
+      const sealSuccess = list.filter((r) => r.sealStatus === 'success').length;
+      const sealRate =
+        sealAttempts.length > 0
+          ? ((sealSuccess / sealAttempts.length) * 100).toFixed(1)
+          : null;
+
+      const avgPremNum =
+        count > 0
+          ? list.reduce((s, r) => s + (Number(r.nextDayPremium) || 0), 0) /
+            count
+          : 0;
+      const sumPremNum = list.reduce(
+        (s, r) => s + (Number(r.nextDayPremium) || 0),
+        0
+      );
+
+      const avgWinNum =
+        winItems.length > 0
+          ? winItems.reduce((s, r) => s + Number(r.nextDayPremium), 0) /
+            winItems.length
+          : 0;
+      const avgLossNum =
+        lossItems.length > 0
+          ? lossItems.reduce((s, r) => s + Number(r.nextDayPremium), 0) /
+            lossItems.length
+          : 0;
+
+      return {
+        count,
+        winCount: winItems.length,
+        lossCount: lossItems.length,
+        winRate,
+        sealRate,
+        avgPremNum,
+        sumPremNum,
+        avgPremText: `${avgPremNum >= 0 ? '+' : ''}${avgPremNum.toFixed(2)}%`,
+        sumPremText: `${sumPremNum >= 0 ? '+' : ''}${sumPremNum.toFixed(2)}%`,
+        avgWinText: `+${avgWinNum.toFixed(1)}%`,
+        avgLossText: `${avgLossNum.toFixed(1)}%`,
+      };
+    };
+
+    const overall = calcGroupMetrics(statsRecords);
+
+    const byCategory = TRADE_CATEGORIES.map((cat) => {
+      const items = statsRecords.filter(
+        (r) => inferCategoryFromRecord(r) === cat.value
+      );
+      return {
+        ...cat,
+        metrics: calcGroupMetrics(items),
+      };
+    });
+
+    const modeMap = new Map();
+    statsRecords.forEach((r) => {
+      const key = `${inferCategoryFromRecord(r)}||${r.mode || '未分类'}`;
+      if (!modeMap.has(key)) {
+        modeMap.set(key, {
+          category: inferCategoryFromRecord(r),
+          mode: r.mode || '未分类',
+          items: [],
+        });
+      }
+      modeMap.get(key).items.push(r);
+    });
+
+    const bySubMode = Array.from(modeMap.values())
+      .map((entry) => ({
+        category: entry.category,
+        mode: entry.mode,
+        metrics: calcGroupMetrics(entry.items),
+      }))
+      .sort((a, b) => b.metrics.count - a.metrics.count);
+
+    const ladderStats = LADDER_ONLY_LEVELS.map((level) => {
+      const items = statsRecords.filter(
+        (r) => normalizeBoardHeight(r.boardHeight) === level
+      );
+      const m = calcGroupMetrics(items);
+      return {
+        level,
+        count: m.count,
+        winRate: m.winRate,
+        avgPremText: m.avgPremText,
+        avgPremNum: m.avgPremNum,
+      };
+    });
+
+    return {
+      overall,
+      byCategory,
+      bySubMode,
+      ladderStats,
+    };
+  }, [statsRecords]);
+
+  const currentModeOptions =
+    MODES_BY_CATEGORY[form.category] || MODES_BY_CATEGORY['打板交易'];
+
+  const dateRangeLabel = useMemo(() => {
+    if (statsDateMode === 'single') {
+      return selectedSingleDate ? `单日：${selectedSingleDate}` : '单日统计';
+    }
+    if (statsDateMode === 'range') {
+      const startText = rangeStartDate || '最早';
+      const endText = rangeEndDate || '最新';
+      return `区间：${startText} ~ ${endText}`;
+    }
+    return '全部日期';
+  }, [statsDateMode, selectedSingleDate, rangeStartDate, rangeEndDate]);
+
+  const recordFilterTabs = [
+    '全部',
+    '打板交易',
+    '高位回调',
+    '模式外交易',
+    '半路',
+    '排板',
+    ...LADDER_ONLY_LEVELS,
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#0B0E17] text-slate-100 pb-24 font-sans">
+      {/* 顶部栏 */}
+      <header className="sticky top-0 z-20 bg-[#0B0E17]/95 backdrop-blur border-b border-slate-800/80 px-4 py-3 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-rose-500 to-orange-500 flex items-center justify-center shadow-lg shadow-rose-500/20 text-lg font-bold shrink-0">
+            🔥
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <h1 className="font-bold text-base tracking-tight truncate">
+                BoardMaster
+              </h1>
+              <span className="text-[11px] px-2 py-0.5 rounded bg-rose-500/15 text-rose-400 border border-rose-500/30 shrink-0">
+                v2.14
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5 truncate">
+              总资金 {totalCapital.toLocaleString()} · 共 {records.length} 笔
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={openBackupModal}
+            className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-xs font-medium px-2.5 py-2 rounded-xl"
+          >
+            备份/导入
+          </button>
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="bg-rose-600 hover:bg-rose-500 active:scale-95 transition text-white text-xs sm:text-sm font-medium px-3 py-2 rounded-xl flex items-center gap-1 shadow-lg shadow-rose-600/25"
+          >
+            <span>+ 记一笔</span>
+          </button>
+        </div>
+      </header>
+
+      {/* 主内容区域 */}
+      <main className="max-w-xl mx-auto px-4 pt-4 space-y-4">
+        {/* 快捷备份条 */}
+        <section className="bg-[#131826] border border-slate-800/90 rounded-2xl p-3 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-white">数据备份与恢复</div>
+            <div className="text-[11px] text-slate-400 truncate mt-0.5">
+              {lastBackupTime
+                ? `上次备份：${lastBackupTime}`
+                : '更改设置或切日期不会删记录，删除需二次确认'}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleOneClickBackup}
+              className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+            >
+              一键备份
+            </button>
+            <button
+              type="button"
+              onClick={handleExportFileOnly}
+              className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs"
+            >
+              导出
+            </button>
+            <button
+              type="button"
+              onClick={openBackupModal}
+              className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-xs"
+            >
+              导入
+            </button>
+          </div>
+        </section>
+
+        {activeTab === 'stats' && (
+          <>
+            {/* 统计日期选择器：全部日期 / 指定某一天 / 日期区间 */}
+            <section className="bg-[#131826] border border-slate-800/90 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <h2 className="text-sm font-bold text-white">
+                    选择日期查看统计
+                  </h2>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    当前范围：{dateRangeLabel}（命中 {stats.overall.count} 笔）
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {[
+                    { id: 'all', label: '全部日期' },
+                    { id: 'single', label: '选某一天' },
+                    { id: 'range', label: '日期区间' },
+                  ].map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setStatsDateMode(m.id)}
+                      className={`px-2.5 py-1 rounded-xl text-xs font-medium border transition ${
+                        statsDateMode === m.id
+                          ? 'bg-rose-600 text-white border-rose-500'
+                          : 'bg-[#0D111C] text-slate-300 border-slate-700 hover:border-slate-500'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {statsDateMode === 'single' && (
+                <div className="space-y-2.5 pt-1">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="date"
+                      value={selectedSingleDate}
+                      onChange={(e) => setSelectedSingleDate(e.target.value)}
+                      className="flex-1 bg-[#0D111C] border border-slate-700 rounded-xl px-3 py-2 text-sm text-white"
+                    />
+                    {availableDates.length > 0 && (
+                      <select
+                        value={
+                          availableDates.includes(selectedSingleDate)
+                            ? selectedSingleDate
+                            : ''
+                        }
+                        onChange={(e) => {
+                          if (e.target.value) setSelectedSingleDate(e.target.value);
+                        }}
+                        className="bg-[#0D111C] border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-200"
+                      >
+                        <option value="">已有记录日期</option>
+                        {availableDates.map((d) => (
+                          <option key={d} value={d}>
+                            {d}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {statsDateMode === 'range' && (
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      开始日期
+                    </label>
+                    <input
+                      type="date"
+                      value={rangeStartDate}
+                      onChange={(e) => setRangeStartDate(e.target.value)}
+                      className="w-full bg-[#0D111C] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      结束日期
+                    </label>
+                    <input
+                      type="date"
+                      value={rangeEndDate}
+                      onChange={(e) => setRangeEndDate(e.target.value)}
+                      className="w-full bg-[#0D111C] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* 三大交易类型拆账统计 */}
+            <section className="bg-[#131826] border border-slate-800/90 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-bold text-white">
+                    三大交易类型成功率与盈亏
+                  </h2>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {dateRangeLabel} · 打板交易 vs 高位回调 vs 模式外交易
+                  </p>
+                </div>
+                <span className="text-xs text-slate-400 font-mono">
+                  胜率 {stats.overall.winRate}%
+                </span>
+              </div>
+
+              <div className="space-y-2.5">
+                {stats.byCategory.map((item) => {
+                  const m = item.metrics;
+                  const isAvgPos = m.avgPremNum >= 0;
+                  const isSumPos = m.sumPremNum >= 0;
+
+                  return (
+                    <div
+                      key={item.value}
+                      className="bg-[#0D111C] border border-slate-800/90 rounded-xl p-3.5 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className={`text-xs font-semibold px-2.5 py-0.5 rounded-lg ${item.badgeClass}`}
+                          >
+                            {item.value}
+                          </span>
+                          <span className="text-xs text-slate-300 font-mono">
+                            {m.count} 笔（赢 {m.winCount} / 亏 {m.lossCount}）
+                          </span>
+                        </div>
+                        <span className="text-xs font-mono font-bold text-emerald-400">
+                          胜率 {m.winRate}%
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 pt-1 border-t border-slate-800/70 text-xs">
+                        <div>
+                          <div className="text-[11px] text-slate-400">
+                            次日均溢价
+                          </div>
+                          <div
+                            className={`font-mono font-semibold mt-0.5 ${
+                              isAvgPos ? 'text-rose-400' : 'text-emerald-400'
+                            }`}
+                          >
+                            {m.avgPremText}
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="text-[11px] text-slate-400">
+                            累计溢价和
+                          </div>
+                          <div
+                            className={`font-mono font-semibold mt-0.5 ${
+                              isSumPos ? 'text-rose-400' : 'text-emerald-400'
+                            }`}
+                          >
+                            {m.sumPremText}
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="text-[11px] text-slate-400">
+                            赢亏均值
+                          </div>
+                          <div className="font-mono text-slate-200 mt-0.5">
+                            <span className="text-rose-400">{m.avgWinText}</span>
+                            {' / '}
+                            <span className="text-emerald-400">
+                              {m.avgLossText}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {m.sealRate !== null && (
+                        <div className="text-[11px] text-slate-400">
+                          封板成功率：
+                          <span className="text-slate-200 font-mono">
+                            {m.sealRate}%
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 细分打法 / 场景排行榜 */}
+            {stats.bySubMode.length > 0 && (
+              <section className="bg-[#131826] border border-slate-800/90 rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-sm font-bold text-white">
+                      细分打法与诱因拆解
+                    </h2>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      {dateRangeLabel} · 精确对比各打法与模式外表现
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {stats.bySubMode.map((sub) => {
+                    const m = sub.metrics;
+                    const shortName = sub.mode.includes('（')
+                      ? sub.mode.split('（')[0]
+                      : sub.mode;
+                    const catMeta = TRADE_CATEGORIES.find(
+                      (c) => c.value === sub.category
+                    );
+
+                    return (
+                      <div
+                        key={`${sub.category}-${sub.mode}`}
+                        className="bg-[#0D111C] border border-slate-800/80 rounded-xl p-3 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded ${
+                                catMeta?.badgeClass ||
+                                'bg-slate-800 text-slate-300'
+                              }`}
+                            >
+                              {sub.category}
+                            </span>
+                            <span className="text-xs font-semibold text-slate-100 truncate">
+                              {shortName}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 mt-1 font-mono">
+                            共 {m.count} 笔 · 胜率 {m.winRate}%
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0 font-mono">
+                          <div
+                            className={`text-xs font-bold ${
+                              m.avgPremNum >= 0
+                                ? 'text-rose-400'
+                                : 'text-emerald-400'
+                            }`}
+                          >
+                            均 {m.avgPremText}
+                          </div>
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            累计 {m.sumPremText}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* 连板高度统计 */}
+            <section className="bg-[#131826] border border-slate-800/90 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold text-white">连板高度统计</h2>
+                <span className="text-xs text-slate-400">{dateRangeLabel}</span>
+              </div>
+
+              <div className="space-y-2">
+                {stats.ladderStats.map((item) => (
+                  <div
+                    key={item.level}
+                    className="bg-[#0D111C] border border-slate-800/80 rounded-xl p-3 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <div className="font-semibold text-slate-200">
+                        {item.level}{' '}
+                        <span className="text-slate-400 font-normal">
+                          ({item.count} 笔)
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3 font-mono">
+                        <span className="text-emerald-400">
+                          胜率 {item.winRate}%
+                        </span>
+                        <span
+                          className={
+                            item.avgPremNum >= 0
+                              ? 'text-rose-400'
+                              : 'text-emerald-400'
+                          }
+                        >
+                          均溢价 {item.avgPremText}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-amber-500 to-rose-500 transition-all"
+                        style={{
+                          width: `${Math.min(100, parseFloat(item.winRate) || 0)}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            {/* 账户总资金设定 */}
+            <section className="bg-[#131826] border border-slate-800/90 rounded-2xl p-4 space-y-2.5">
+              <h2 className="text-sm font-bold text-white">账户总资金设定</h2>
+              <div className="flex items-center gap-2.5">
+                <div className="flex-1 flex items-center bg-[#0D111C] border border-slate-700 rounded-xl px-3 py-2">
+                  <span className="text-slate-400 text-sm mr-2">$</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={capitalInput}
+                    onChange={(e) => setCapitalInput(e.target.value)}
+                    className="w-full bg-transparent text-sm text-white outline-none font-mono"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleUpdateCapital}
+                  className="bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shrink-0"
+                >
+                  更新总资金
+                </button>
+              </div>
+            </section>
+          </>
+        )}
+
+        {activeTab === 'records' && (
+          <>
+            {/* 复盘明细横向筛选栏（支持多选） */}
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {recordFilterTabs.map((tabName) => {
+                const active =
+                  tabName === '全部'
+                    ? selectedFilters.length === 0
+                    : selectedFilters.includes(tabName);
+                return (
+                  <button
+                    key={tabName}
+                    type="button"
+                    onClick={() => handleToggleRecordFilter(tabName)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-medium shrink-0 border transition ${
+                      active
+                        ? 'bg-rose-600 text-white border-rose-500'
+                        : 'bg-[#131826] text-slate-300 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    {tabName}
+                  </button>
+                );
+              })}
+            </div>
+
+            {filteredRecords.length === 0 ? (
+              <div className="text-center py-16 bg-[#131826] rounded-2xl border border-slate-800/80 space-y-3">
+                <p className="text-slate-400 text-sm">当前筛选下暂无记录</p>
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="text-rose-400 text-sm underline"
+                >
+                  点击“记一笔”添加记录
+                </button>
+              </div>
+            ) : (
+              filteredRecords.map((rec) => {
+                const isPositive = rec.nextDayPremium >= 0;
+                const catValue = inferCategoryFromRecord(rec);
+                const catMeta = TRADE_CATEGORIES.find(
+                  (c) => c.value === catValue
+                );
+                const sealMeta = SEAL_STATUS_OPTIONS.find(
+                  (opt) => opt.value === rec.sealStatus
+                );
+                const shortModeLabel = rec.mode.includes('（')
+                  ? rec.mode.split('（')[0]
+                  : rec.mode;
+                const normalizedHeight = normalizeBoardHeight(rec.boardHeight);
+
+                return (
+                  <article
+                    key={rec.id}
+                    className="bg-[#131826] border border-slate-800/90 rounded-2xl p-4 shadow-md"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h2 className="text-lg font-bold text-white">
+                            {rec.name}
+                          </h2>
+                          {rec.code && (
+                            <span className="text-xs text-slate-400 font-mono">
+                              {rec.code}
+                            </span>
+                          )}
+                          <span
+                            className={`text-xs px-2 py-0.5 rounded ${
+                              catMeta?.badgeClass ||
+                              'bg-slate-800 text-slate-300 border border-slate-700'
+                            }`}
+                          >
+                            {catValue}
+                          </span>
+                          <span className="text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                            {rec.sector}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-wrap mt-2.5">
+                          <span className="text-xs px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                            {shortModeLabel}
+                          </span>
+                          {normalizedHeight !== '无 / 非连板' && (
+                            <span className="text-xs px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              {normalizedHeight}
+                            </span>
+                          )}
+                          <span className="text-xs px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                            {rec.emotionPhase}
+                          </span>
+                          {sealMeta && (
+                            <span
+                              className={`text-xs px-2 py-0.5 rounded ${sealMeta.badgeClass}`}
+                            >
+                              {sealMeta.label}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-wrap mt-2">
+                          <span className="text-xs px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                            {rec.discipline}
+                          </span>
+                          {rec.exitResult && (
+                            <span className="text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700">
+                              {rec.exitResult}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <div className="flex items-center justify-end gap-2">
+                          <div>
+                            <div className="text-[11px] text-slate-400">
+                              次日溢价
+                            </div>
+                            <div
+                              className={`text-lg font-bold font-mono ${
+                                isPositive ? 'text-rose-400' : 'text-emerald-400'
+                              }`}
+                            >
+                              {isPositive
+                                ? `+${rec.nextDayPremium}%`
+                                : `${rec.nextDayPremium}%`}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-col gap-2 pl-2 border-l border-slate-800">
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(rec)}
+                              className="px-2 py-1 text-xs text-slate-300 hover:text-white rounded-lg bg-slate-800/80 hover:bg-slate-800"
+                            >
+                              编辑
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRequestDeleteRecord(rec)}
+                              className="px-2 py-1 text-xs text-rose-400 hover:text-rose-300 rounded-lg bg-slate-800/80 hover:bg-slate-800"
+                            >
+                              删除
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 pt-3 border-t border-slate-800/80 text-xs text-slate-300">
+                      <div>日期：{rec.date}</div>
+                    </div>
+
+                    {rec.notes && (
+                      <div className="mt-3 p-3 rounded-xl bg-[#0D111C] border border-slate-800/80 text-xs text-slate-300 leading-relaxed">
+                        {rec.notes}
+                      </div>
+                    )}
+
+                    {rec.screenshot && (
+                      <div className="mt-3">
+                        <img
+                          src={rec.screenshot}
+                          alt={`${rec.name}复盘截图`}
+                          className="w-full max-h-48 object-cover rounded-xl border border-slate-800"
+                        />
+                      </div>
+                    )}
+                  </article>
+                );
+              })
+            )}
+          </>
+        )}
+
+        {/* 独立“策略参考”页面 */}
+        {activeTab === 'playbook' && (
+          <div className="space-y-4">
+            <section className="bg-[#131826] border border-slate-800/90 rounded-2xl p-4">
+              <h2 className="text-base font-bold text-white">
+                交易策略与执行细节参考
+              </h2>
+              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                把打板交易、高位回调、模式外交易各自独立列出来对照，明确每类交易的入场前提、观察细节与次日处理纪律。
+              </p>
+            </section>
+
+            {STRATEGY_REFERENCE_CARDS.map((card) => (
+              <section
+                key={card.id}
+                className="bg-[#131826] border border-slate-800/90 rounded-2xl p-4 space-y-3"
+              >
+                <div>
+                  <span
+                    className={`inline-block text-xs font-bold px-2.5 py-1 rounded-lg border ${card.accentClass}`}
+                  >
+                    {card.title}
+                  </span>
+                  <div className="text-xs text-slate-400 mt-1.5">
+                    {card.subtitle}
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 pt-1">
+                  {card.items.map((detail) => (
+                    <div
+                      key={detail.label}
+                      className="p-3 rounded-xl bg-[#0D111C] border border-slate-800/80 space-y-1"
+                    >
+                      <div className="text-xs font-semibold text-slate-100">
+                        {detail.label}
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {detail.text}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
+      </main>
+
+      {/* 单条记录删除二次确认弹窗 */}
+      {pendingDeleteRecord && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#131826] border border-rose-500/35 rounded-2xl p-5 space-y-4 shadow-2xl">
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-rose-400">
+                二次确认删除记录
+              </div>
+              <h3 className="text-base font-bold text-white">
+                确定要删除 {pendingDeleteRecord.name}
+                {pendingDeleteRecord.code ? `（${pendingDeleteRecord.code}）` : ''}
+                吗？
+              </h3>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                日期：{pendingDeleteRecord.date} · 次日溢价：
+                {pendingDeleteRecord.nextDayPremium >= 0
+                  ? `+${pendingDeleteRecord.nextDayPremium}%`
+                  : `${pendingDeleteRecord.nextDayPremium}%`}
+                。删除后将从当前记录中移除，若点“取消”则完整保留。
+              </p>
+            </div>
+
+            <div className="flex gap-3 pt-1">
+              <button
+                type="button"
+                onClick={handleCancelDeleteRecord}
+                className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
+              >
+                取消（保留记录）
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteRecord}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold"
+              >
+                确认删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 底部导航栏 */}
+      <nav className="fixed bottom-0 inset-x-0 bg-[#0B0E17]/95 backdrop-blur border-t border-slate-800/80 flex justify-around py-2.5 text-xs">
+        <button
+          type="button"
+          onClick={() => setActiveTab('stats')}
+          className={`flex flex-col items-center gap-1 ${
+            activeTab === 'stats'
+              ? 'text-rose-400 font-semibold'
+              : 'text-slate-400'
+          }`}
+        >
+          <span>📊</span>
+          <span>类型盈亏统计</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('records')}
+          className={`flex flex-col items-center gap-1 ${
+            activeTab === 'records'
+              ? 'text-rose-400 font-semibold'
+              : 'text-slate-400'
+          }`}
+        >
+          <span>✦</span>
+          <span>复盘明细</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('playbook')}
+          className={`flex flex-col items-center gap-1 ${
+            activeTab === 'playbook'
+              ? 'text-rose-400 font-semibold'
+              : 'text-slate-400'
+          }`}
+        >
+          <span>📖</span>
+          <span>策略参考</span>
+        </button>
+      </nav>
+
+      {/* 备份 / 导出 / 导入弹窗 */}
+      {isBackupModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="w-full max-w-lg max-h-[92vh] overflow-y-auto bg-[#131826] border border-slate-800 rounded-t-3xl sm:rounded-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-white">
+                备份 / 导出 / 导入数据
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsBackupModalOpen(false)}
+                className="px-2 py-1 text-sm text-slate-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="bg-[#0D111C] border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-emerald-400">
+                  1. 备份与导出当前数据（{records.length} 条）
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportFileOnly}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200"
+                  >
+                    下载 JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyBackupText}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs text-white font-semibold"
+                  >
+                    复制备份文本
+                  </button>
+                </div>
+              </div>
+              <textarea
+                rows={4}
+                readOnly
+                value={backupText}
+                className="w-full bg-[#080B12] border border-slate-800 rounded-xl p-2.5 text-[11px] font-mono text-slate-300"
+              />
+            </div>
+
+            <div className="bg-[#0D111C] border border-slate-800 rounded-2xl p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs font-bold text-sky-400">
+                  2. 导入恢复备份数据
+                </span>
+                <div className="flex items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setImportMode('merge')}
+                    className={`px-2.5 py-1 rounded-lg border ${
+                      importMode === 'merge'
+                        ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                        : 'bg-slate-800 text-slate-400 border-slate-700'
+                    }`}
+                  >
+                    合并去重（推荐）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportMode('replace')}
+                    className={`px-2.5 py-1 rounded-lg border ${
+                      importMode === 'replace'
+                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                        : 'bg-slate-800 text-slate-400 border-slate-700'
+                    }`}
+                  >
+                    覆盖当前
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200"
+                >
+                  选择 .json 备份文件
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json,text/plain"
+                  onChange={handleImportFileChange}
+                  className="hidden"
+                />
+                <span className="text-[11px] text-slate-400">
+                  或在下方粘贴备份 JSON
+                </span>
+              </div>
+
+              <textarea
+                rows={4}
+                placeholder="粘贴之前保存的备份 JSON 文本..."
+                value={importText}
+                onChange={(e) => setImportText(e.target.value)}
+                className="w-full bg-[#080B12] border border-slate-800 rounded-xl p-2.5 text-[11px] font-mono text-slate-200"
+              />
+
+              <button
+                type="button"
+                onClick={() => applyImportedData(importText)}
+                className="w-full py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold"
+              >
+                确认导入数据
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 新增 / 编辑复盘弹窗 */}
+      {isModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <form
+            onSubmit={handleSaveRecord}
+            className="w-full max-w-lg max-h-[92vh] overflow-y-auto bg-[#131826] border border-slate-800 rounded-t-3xl sm:rounded-2xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold">
+                {editingId ? '编辑复盘记录' : '新增复盘记录'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                className="px-2 py-1 text-sm text-slate-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* 交易大类选择 */}
+            <div>
+              <label className="block text-xs text-slate-400 mb-1.5">
+                1. 先选交易类型（自动匹配对应细分打法与默认项）
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {TRADE_CATEGORIES.map((cat) => {
+                  const selected = form.category === cat.value;
+                  return (
+                    <button
+                      key={cat.value}
+                      type="button"
+                      onClick={() => handleCategorySelectInForm(cat.value)}
+                      className={`py-2 px-2.5 rounded-xl text-xs font-semibold border transition ${
+                        selected
+                          ? 'bg-rose-600 text-white border-rose-500'
+                          : 'bg-[#0D111C] text-slate-300 border-slate-700 hover:border-slate-500'
+                      }`}
+                    >
+                      {cat.value}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <input
+                type="date"
+                value={form.date}
+                onChange={(e) => setForm({ ...form, date: e.target.value })}
+                className="bg-[#0D111C] border border-slate-700 rounded-xl px-3 py-2.5 text-sm"
+              />
+              <input
+                type="text"
+                placeholder="股票代码 如 002996"
+                value={form.code}
+                onChange={(e) => setForm({ ...form, code: e.target.value })}
+                className="bg-[#0D111C] border border-slate-700 rounded-xl px-3 py-2.5 text-sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  股票名称 *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="如 百洋股份"
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  className="w-full bg-[#0D111C] border border-slate-700 rounded-xl px-3 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  所属题材 / 板块
+                </label>
+                <input
+                  type="text"
+                  placeholder="如 农产品加工"
+                  value={form.sector}
+                  onChange={(e) => setForm({ ...form, sector: e.target.value })}
+                  className="w-full bg-[#0D111C] border border-slate-700 rounded-xl px-3 py-2.5 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  {form.category === '模式外交易'
+                    ? '模式外诱因 / 场景'
+                    : '细分打法 / 买点场景'}
+                </label>
+                <select
+                  value={form.mode}
+                  onChange={(e) => setForm({ ...form, mode: e.target.value })}
+                  className="w-full bg-[#0D111C] border border-slate-700 rounded-xl px-3 py-2.5 text-sm"
+                >
+                  {currentModeOptions.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  连板高度（非连板选无）
+                </label>
+                <select
+                  value={form.boardHeight}
+                  onChange={(e) =>
+                    setForm({ ...form, boardHeight: e.target.value })
+                  }
+                  className="w-full bg-[#0D111C] border border-slate-700 rounded-xl px-3 py-2.5 text-sm"
+                >
+                  {BOARD_HEIGHT_OPTIONS.map((h) => (
+                    <option key={h} value={h}>
+                      {h}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  情绪周期阶段
+                </label>
+                <select
+                  value={form.emotionPhase}
+                  onChange={(e) =>
+                    setForm({ ...form, emotionPhase: e.target.value })
+                  }
+                  className="w-full bg-[#0D111C] border border-slate-700 rounded-xl px-3 py-2.5 text-sm"
+                >
+                  {['启动试盘', '主升发酵', '分歧博弈', '高位退潮', '冰点反抽'].map(
+                    (phase) => (
+                      <option key={phase} value={phase}>
+                        {phase}
+                      </option>
+                    )
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  执行纪律评价
+                </label>
+                <select
+                  value={form.discipline}
+                  onChange={(e) =>
+                    setForm({ ...form, discipline: e.target.value })
+                  }
+                  className="w-full bg-[#0D111C] border border-slate-700 rounded-xl px-3 py-2.5 text-sm"
+                >
+                  {[
+                    '严守纪律',
+                    '盘中微调',
+                    '冲动追高',
+                    '模式外随手单',
+                    '犹豫踏空',
+                  ].map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  次日溢价率 (%)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  placeholder="如 5.02 或 -2.80"
+                  value={form.nextDayPremium}
+                  onChange={(e) =>
+                    setForm({ ...form, nextDayPremium: e.target.value })
+                  }
+                  className="w-full bg-[#0D111C] border border-slate-700 rounded-xl px-3 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  卖出 / 处理结果
+                </label>
+                <select
+                  value={form.exitResult}
+                  onChange={(e) =>
+                    setForm({ ...form, exitResult: e.target.value })
+                  }
+                  className="w-full bg-[#0D111C] border border-slate-700 rounded-xl px-3 py-2.5 text-sm"
+                >
+                  {EXIT_RESULT_OPTIONS.map((res) => (
+                    <option key={res} value={res}>
+                      {res}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* 封板结果 */}
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-xs text-slate-400">
+                  封板结果（非冲板单可不勾选）
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-4">
+                {SEAL_STATUS_OPTIONS.map((opt) => {
+                  const checked = form.sealStatus === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => toggleSealStatus(opt.value)}
+                      className="inline-flex items-center gap-2 text-sm text-slate-200 select-none"
+                    >
+                      <span
+                        className={`w-5 h-5 rounded-md flex items-center justify-center text-xs font-bold transition ${
+                          checked
+                            ? 'bg-emerald-500 text-white'
+                            : 'bg-slate-200 text-transparent'
+                        }`}
+                      >
+                        ✓
+                      </span>
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                复盘要点与情绪逻辑
+              </label>
+              <textarea
+                rows={3}
+                placeholder="记录买点位置、板块梯队、承接力度、卖出时机与改进点..."
+                value={form.notes}
+                onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                className="w-full bg-[#0D111C] border border-slate-700 rounded-xl p-3 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1.5">
+                上传分时 / K线截图（可选，自动压缩防丢失）
+              </label>
+              <div className="flex items-center gap-3">
+                <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">
+                  <span>选取文件</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleImageUpload}
+                    className="hidden"
+                  />
+                </label>
+                {form.screenshot && (
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, screenshot: '' })}
+                    className="text-xs text-rose-400 hover:underline"
+                  >
+                    移除截图
+                  </button>
+                )}
+              </div>
+              {form.screenshot && (
+                <img
+                  src={form.screenshot}
+                  alt="预览"
+                  className="mt-2.5 w-full max-h-36 object-cover rounded-xl border border-slate-700"
+                />
+              )}
+            </div>
+
+            <div className="pt-2 flex gap-3">
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-800 text-slate-300 text-sm font-medium"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-sm font-medium"
+              >
+                保存记录
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
