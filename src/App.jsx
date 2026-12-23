@@ -921,6 +921,7 @@ export default function App() {
         level,
         count: m.count,
         winRate: m.winRate,
+        sealRate: m.sealRate,
         avgPremText: m.avgPremText,
         avgPremNum: m.avgPremNum,
         sumPremText: m.sumPremText,
@@ -1316,6 +1317,9 @@ export default function App() {
                       <div className="flex items-center gap-2 flex-wrap justify-end font-mono">
                         <span className="text-emerald-400">
                           胜率 {item.winRate}%
+                        </span>
+                        <span className="text-sky-300">
+                          封板率 {item.sealRate !== null ? `${item.sealRate}%` : '--'}
                         </span>
                         <span
                           className={
