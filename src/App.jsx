@@ -923,6 +923,8 @@ export default function App() {
         winRate: m.winRate,
         avgPremText: m.avgPremText,
         avgPremNum: m.avgPremNum,
+        sumPremText: m.sumPremText,
+        sumPremNum: m.sumPremNum,
       };
     });
 
@@ -1304,16 +1306,25 @@ export default function App() {
                     key={item.level}
                     className="bg-[#0D111C] border border-slate-800/80 rounded-xl p-3 space-y-1.5"
                   >
-                    <div className="flex items-center justify-between text-xs">
-                      <div className="font-semibold text-slate-200">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="font-semibold text-slate-200 shrink-0">
                         {item.level}{' '}
                         <span className="text-slate-400 font-normal">
                           ({item.count} 笔)
                         </span>
                       </div>
-                      <div className="flex items-center gap-3 font-mono">
+                      <div className="flex items-center gap-2 flex-wrap justify-end font-mono">
                         <span className="text-emerald-400">
                           胜率 {item.winRate}%
+                        </span>
+                        <span
+                          className={
+                            item.sumPremNum >= 0
+                              ? 'text-rose-400'
+                              : 'text-emerald-400'
+                          }
+                        >
+                          累计 {item.sumPremText}
                         </span>
                         <span
                           className={
