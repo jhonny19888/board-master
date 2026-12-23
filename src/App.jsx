@@ -949,16 +949,6 @@ export default function App() {
     return '全部日期';
   }, [statsDateMode, selectedSingleDate, rangeStartDate, rangeEndDate]);
 
-  const recordFilterTabs = [
-    '全部',
-    '打板交易',
-    '高位回调',
-    '模式外交易',
-    '半路',
-    '排板',
-    ...LADDER_ONLY_LEVELS,
-  ];
-
   return (
     <div className="min-h-screen bg-[#0B0E17] text-slate-100 pb-24 font-sans">
       {/* 顶部栏 */}
@@ -1377,28 +1367,52 @@ export default function App() {
 
         {activeTab === 'records' && (
           <>
-            {/* 复盘明细横向筛选栏（支持多选） */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
-              {recordFilterTabs.map((tabName) => {
-                const active =
-                  tabName === '全部'
-                    ? selectedFilters.length === 0
-                    : selectedFilters.includes(tabName);
-                return (
-                  <button
-                    key={tabName}
-                    type="button"
-                    onClick={() => handleToggleRecordFilter(tabName)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-medium shrink-0 border transition ${
-                      active
-                        ? 'bg-rose-600 text-white border-rose-500'
-                        : 'bg-[#131826] text-slate-300 border-slate-800 hover:border-slate-700'
-                    }`}
-                  >
-                    {tabName}
-                  </button>
-                );
-              })}
+            {/* 复盘明细筛选栏（两行展示，支持多选） */}
+            <div className="space-y-2 pb-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                {['全部', '打板交易', '高位回调', '模式外交易', '半路', '排板'].map(
+                  (tabName) => {
+                    const active =
+                      tabName === '全部'
+                        ? selectedFilters.length === 0
+                        : selectedFilters.includes(tabName);
+                    return (
+                      <button
+                        key={tabName}
+                        type="button"
+                        onClick={() => handleToggleRecordFilter(tabName)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-medium shrink-0 border transition ${
+                          active
+                            ? 'bg-rose-600 text-white border-rose-500'
+                            : 'bg-[#131826] text-slate-300 border-slate-800 hover:border-slate-700'
+                        }`}
+                      >
+                        {tabName}
+                      </button>
+                    );
+                  }
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {LADDER_ONLY_LEVELS.map((tabName) => {
+                  const active = selectedFilters.includes(tabName);
+                  return (
+                    <button
+                      key={tabName}
+                      type="button"
+                      onClick={() => handleToggleRecordFilter(tabName)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-medium shrink-0 border transition ${
+                        active
+                          ? 'bg-rose-600 text-white border-rose-500'
+                          : 'bg-[#131826] text-slate-300 border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      {tabName}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {filteredRecords.length === 0 ? (
