@@ -439,7 +439,7 @@ export default function App() {
 
   const buildBackupPayload = () => ({
     app: 'BoardMaster',
-    version: 'v2.12',
+    version: 'v2.13',
     exportedAt: new Date().toISOString(),
     totalCapital,
     recordsCount: records.length,
@@ -733,12 +733,10 @@ export default function App() {
     setIsModalOpen(false);
   };
 
-  // 第一步：点击单条记录的“删除”按钮，先弹出二次确认框，不直接删除
   const handleRequestDeleteRecord = (record) => {
     setPendingDeleteRecord(record);
   };
 
-  // 第二步：在二次确认框中点击“确认删除”，才真正删除该条记录
   const handleConfirmDeleteRecord = () => {
     if (!pendingDeleteRecord) return;
     const targetId = pendingDeleteRecord.id;
@@ -746,7 +744,6 @@ export default function App() {
     setPendingDeleteRecord(null);
   };
 
-  // 取消删除，保留记录
   const handleCancelDeleteRecord = () => {
     setPendingDeleteRecord(null);
   };
@@ -780,6 +777,9 @@ export default function App() {
 
   const filteredRecords = useMemo(() => {
     if (categoryFilter === '全部') return records;
+    if (categoryFilter === '半路' || categoryFilter === '排板') {
+      return records.filter((r) => String(r.mode || '').includes(categoryFilter));
+    }
     if (LADDER_ONLY_LEVELS.includes(categoryFilter)) {
       return records.filter(
         (r) => normalizeBoardHeight(r.boardHeight) === categoryFilter
@@ -915,6 +915,8 @@ export default function App() {
     '打板交易',
     '高位回调',
     '模式外交易',
+    '半路',
+    '排板',
     ...LADDER_ONLY_LEVELS,
   ];
 
@@ -932,7 +934,7 @@ export default function App() {
                 BoardMaster
               </h1>
               <span className="text-[11px] px-2 py-0.5 rounded bg-rose-500/15 text-rose-400 border border-rose-500/30 shrink-0">
-                v2.12
+                v2.13
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-0.5 truncate">
